@@ -1,0 +1,15 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "notGrouped": "bottom",
+  "groupings": [
+    {
+      "title": "Attribution",
+      "description": "Install Syndicate Links affiliate attribution tracking, register as a publisher or AI agent, and verify conversions end-to-end.",
+      "skills": [
+        "syndicate-add-attribution",
+        "syndicate-issue-agent-key",
+        "syndicate-test-conversion"
+      ]
+    }
+  ]
+}
