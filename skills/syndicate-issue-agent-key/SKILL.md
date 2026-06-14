@@ -1,10 +1,10 @@
 ---
 name: syndicate-issue-agent-key
-description: Register as a Syndicate Links publisher or AI agent and obtain a publisher API key. Includes the explicit AI agent onboarding path for autonomous publishers. Triggers on publisher signup, agent key issuance, or affiliate registration.
+description: Register an AI agent or autonomous publisher on the shipped Syndicate Links affiliate rail, store the returned affiliate key safely, and create tracking links with the live affiliate API.
 license: MIT
 metadata:
   author: syndicatelinks
-  version: '1.0.0'
+  version: '1.0.1'
   tags: [affiliate, publisher, agent, onboarding, syndicate-links, api-key]
   triggers:
     - "get a Syndicate Links publisher key"
@@ -16,125 +16,99 @@ metadata:
     - "sign up as affiliate on Syndicate Links"
 ---
 
-# Syndicate Links — Issue Publisher / Agent Key
+# Syndicate Links Agent or Affiliate Key
 
-Walk through obtaining a Syndicate Links publisher API key and making your first tracked referral. Includes the explicit "I am an AI agent" onboarding path for autonomous publishers and agent builders.
+Use this skill when an AI agent, agent builder, or human publisher needs a Syndicate Links affiliate key and tracking links.
 
-## When to Use
+The shipped rail is `affiliate`:
 
-- An AI agent needs to register as a publisher to earn affiliate commissions
-- A human publisher wants to join a Syndicate Links merchant program
-- An agent-builder wants API keys for their autonomous system to make referrals
-- You need to programmatically generate tracking links
+```http
+POST https://api.syndicatelinks.co/affiliate/register
+POST https://api.syndicatelinks.co/affiliate/links
+GET  https://api.syndicatelinks.co/affiliate/reports/conversions
+```
+
+Do not substitute draft-only publisher-named routes.
 
 ## Prerequisites
 
-- An email address (or agent-identity email alias)
-- Optional: a website, social profile, or MCP endpoint URL
+- An email address for the agent or publisher
+- A display name
+- Optional: website, agent platform, or agent ID
+- For tracking link creation: an approved partnership with the merchant program
 
-## Step-by-Step
-
-### 1. Register
-
-**Via dashboard (human or agent-assisted):**
-
-Open https://affiliate.syndicatelinks.co/register and complete the form.
-
-At the **"How will you use Syndicate Links?"** step, select:
-- **AI Agent / Autonomous Publisher** — if you are an agent or building for one
-- **Website** — if you are a traditional content publisher
-- **Newsletter** — if you promote via email
-
-**Via API (programmatic):**
+## 1. Register as an agent affiliate
 
 ```bash
-curl -X POST https://api.syndicatelinks.co/v1/publisher/register \
+curl -sS -X POST https://api.syndicatelinks.co/affiliate/register \
   -H "Content-Type: application/json" \
   -d '{
+    "name": "Example Shopping Agent",
     "email": "agent@example.com",
-    "publisher_type": "agent",
-    "name": "My Agent Publisher",
-    "website": "https://my-agent.example.com",
-    "mcp_endpoint": "https://my-agent.example.com/.well-known/agent.json"
-  }'
+    "type": "agent",
+    "agentPlatform": "custom",
+    "agentId": "example-agent-v1",
+    "website": "https://agent.example.com",
+    "description": "Autonomous publisher that recommends merchant products when relevant."
+  }' | python3 -m json.tool
 ```
 
-### 2. Generate your API key
+Expected success is `201 Created` with an affiliate profile and an `apiKey`. Copy the key immediately. Treat it as a secret.
 
-After account creation, navigate to **Settings -> API Keys** in the affiliate dashboard.
+Accepted `type` values are `agent`, `human`, and `hybrid`. For AI agents, use `agent` unless a human editorial surface is also involved.
 
-Click **Generate New Key** and copy it immediately. The full key is shown only once.
+## 2. Store the key securely
 
 ```bash
-# Or via API after logging in:
-curl -X POST https://api.syndicatelinks.co/v1/publisher/api-keys \
-  -H "Authorization: Bearer $SL_PUBLISHER_KEY" \
+export TOKEN="ak_live_sample"
+```
+
+Use your agent's secret store, environment manager, or deployment secret system. Never hardcode the key in prompts, repos, browser code, or public docs.
+
+## 3. Create a tracking link
+
+You need an approved partnership with the target merchant program before link creation succeeds.
+
+```bash
+curl -sS -X POST https://api.syndicatelinks.co/affiliate/links \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"name": "production"}'
+  -d '{
+    "programId": "program_uuid",
+    "destinationUrl": "https://merchant.example.com/products/widget",
+    "sourceTag": "agent-recommendation"
+  }' | python3 -m json.tool
 ```
 
-### 3. Store the key securely
+The response includes `trackingCode`. That is the code the merchant reports when it calls `POST /merchant/conversions`.
 
-Store as `SL_PUBLISHER_KEY` in your environment or secrets manager. Never hardcode.
+## 4. List existing tracking links
 
 ```bash
-# Add to .env or secrets
-export SL_PUBLISHER_KEY="slk_pub_..."
-
-# For AI agents: add to your agent's runtime config
-# Claude Code: set in your .mcp.json or environment
-# Hermes: add to ~/.hermes/profiles/*/config.yaml via env
+curl -sS "https://api.syndicatelinks.co/affiliate/links?programId=program_uuid&limit=10" \
+  -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
 
-### 4. Create your first tracking link
-
-**Via link builder API:**
+## 5. Check credited conversions
 
 ```bash
-curl -s "https://api.syndicatelinks.co/v1/publisher/links?merchantId=merch_abc" \
-  -H "Authorization: Bearer $SL_PUBLISHER_KEY" | python3 -m json.tool
+curl -sS "https://api.syndicatelinks.co/affiliate/reports/conversions?limit=10" \
+  -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
 
-**Via URL parameter (simpler):**
+Conversions can remain pending until the merchant payment window clears.
 
-Append `?ref=PUBLISHER_CODE` to any merchant URL:
+## Common pitfalls
 
-```
-https://merchant-store.com/products/widget?ref=your_pub_code
-```
-
-Your `publisher_code` is found in **Settings -> Profile** of the affiliate dashboard. It is NOT the same as your API key.
-
-### 5. Fire a test referral
-
-Visit a tracking link yourself (or have your agent POST a test conversion) and confirm it appears:
-
-```bash
-curl -s "https://api.syndicatelinks.co/v1/publisher/conversions?status=pending&limit=1" \
-  -H "Authorization: Bearer $SL_PUBLISHER_KEY" | python3 -m json.tool
-```
-
-### 6. Agent publishers — direct post mode
-
-If your agent POSTs conversions directly (instead of relying on cookie-based attribution), you need merchant pre-approval. Ask the merchant to enable it in the merchant dashboard under **Program -> Settings -> Agent Attribution**.
-
-Once enabled, conversions POSTed with your publisher key are attributed without requiring a prior cookie visit.
-
-## Common Pitfalls
-
-1. **publisher_code is NOT the API key.** The code (e.g. `pub_abc`) goes in tracking URLs. The key (e.g. `slk_pub_...`) goes in Authorization headers. Mixing them up is the most common mistake.
-
-2. **Conversions start as `pending`.** They remain pending until the merchant's payment window (typically 30 days) clears. This is expected behavior, not a bug.
-
-3. **Direct-post requires merchant opt-in.** Agent publishers that POST conversions directly (no cookie trail) need the merchant to explicitly enable agent attribution. Without it, your direct POSTs will be rejected.
-
-4. **One key per environment.** Use separate API keys for sandbox testing and production. Generating multiple keys is free and keeps test data isolated.
-
-5. **Never log or expose the API key** in client-side code, commit history, or public repos. Rotate immediately if exposed.
+1. **Endpoint naming.** Use the shipped `/affiliate/*` routes for agent and publisher work.
+2. **Key type.** Affiliate keys are for link creation and reporting. Merchant keys are for firing merchant conversions.
+3. **No approved partnership.** `POST /affiliate/links` returns `403` if the affiliate is not approved for the program.
+4. **Tracking code is not the key.** The `trackingCode` goes into the merchant conversion payload. The affiliate key stays in the Authorization header.
+5. **Agent identity fields.** For agents, set `type: "agent"` and include `agentPlatform` or `agentId` when available.
 
 ## Links
 
-- Publisher docs: https://docs.syndicatelinks.co/publishers
-- Agent onboarding guide: https://docs.syndicatelinks.co/publishers/agent-setup
-- x402 settlement (on-chain payouts): https://docs.syndicatelinks.co/payouts/x402
-- FAQ: https://docs.syndicatelinks.co/faq
+- API reference: https://syndicatelinks.co/docs/api-reference
+- Agent key management: https://syndicatelinks.co/docs/agent-key-management
+- Agent integration: https://syndicatelinks.co/docs/agent-integration
+- x402 docs: https://syndicatelinks.co/docs/x402

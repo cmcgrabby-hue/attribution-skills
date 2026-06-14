@@ -1,10 +1,10 @@
 ---
 name: syndicate-add-attribution
-description: Install Syndicate Links tracking and conversion attribution on your website or app. Covers Shopify, generic checkout, SaaS (React/Next), and MCP/agent surfaces. Triggers on affiliate tracking install, attribution wiring, or conversion pixel setup.
+description: Install Syndicate Links conversion attribution using the shipped merchant API. Covers Shopify backends, generic checkouts, SaaS apps, webhook workers, and agent surfaces without relying on draft-only SDKs or CDN scripts.
 license: MIT
 metadata:
   author: syndicatelinks
-  version: '1.0.0'
+  version: '1.0.1'
   tags: [affiliate, attribution, tracking, syndicate-links, e-commerce, conversion]
   triggers:
     - "add Syndicate Links tracking to my site"
@@ -13,178 +13,116 @@ metadata:
     - "add conversion tracking for my affiliate program"
     - "install syndicatelinks"
     - "set up affiliate attribution"
-    - "add SL tracking snippet"
+    - "add SL conversion tracking"
 ---
 
-# Syndicate Links — Add Attribution Tracking
+# Syndicate Links Attribution Install
 
-Install the Syndicate Links tracking snippet and conversion fire on your host surface. This skill covers four integration paths: Shopify themes, generic checkout pages, SaaS apps (React/Next), and MCP/agent surfaces.
+Use this skill when a merchant needs to report orders into Syndicate Links attribution.
 
-## When to Use
+The live rail is server-side conversion reporting:
 
-- Adding affiliate/publisher attribution tracking to a new site or app
-- Migrating from a legacy affiliate network to Syndicate Links
-- Wiring up conversion tracking after creating a merchant program
-- Setting up agent-native attribution for API-first products
+```http
+POST https://api.syndicatelinks.co/merchant/conversions
+Authorization: Bearer mk_live_...
+```
+
+This skill intentionally omits draft-only browser SDK, CDN snippet, and CLI verification paths. Use the authenticated merchant API only.
 
 ## Prerequisites
 
-- A Syndicate Links merchant account (sign up at https://app.syndicatelinks.co)
-- A merchant API key from **Settings → API Keys** in the merchant dashboard
-- Access to the host surface (theme files, app codebase, or API endpoint)
+- A Syndicate Links merchant account
+- A merchant API key with `conversions:fire` scope
+- A valid Syndicate Links tracking code for the affiliate or agent link being credited
+- Server-side access to the order completion path
 
-## Step-by-Step
+Never put a merchant API key in browser JavaScript, Liquid templates, mobile apps, or public repos.
 
-### 1. Identify the host surface
+## 1. Identify the conversion boundary
 
-Ask which platform you're integrating with:
-- **Shopify** — theme Liquid files
-- **Generic checkout** — any HTML checkout page
-- **SaaS (React/Next)** — JavaScript/TypeScript app
-- **MCP/Agent surface** — server-side API, no JS required
+Pick the backend point that runs once per completed order:
 
-### 2. Fetch your tracking snippet
+- Shopify: order status webhook, server app, or Shopify Function/backend worker
+- Generic checkout: server-side success handler or payment webhook
+- SaaS app: backend route called after payment succeeds
+- Agent or MCP surface: server process that knows the selected tracking code
 
-```bash
-curl -s https://api.syndicatelinks.co/v1/merchant/tracking-snippet \
-  -H "Authorization: Bearer $SL_MERCHANT_API_KEY"
-```
+The implementation is the same for every surface: collect order data server-side, then call `POST /merchant/conversions`.
 
-This returns the `<script>` tag configured for your account.
+## 2. Capture the tracking code
 
-### 3a. Shopify integration
+Syndicate Links conversion fire expects `trackingCode`, not `publisherCode`.
 
-Create `snippets/sl-tracking.liquid` in your theme:
+Common sources:
 
-```html
-<script src="https://cdn.syndicatelinks.co/sl.js"></script>
-<script>
-  window.SL.init({ merchantKey: '{{ shop.metafields.syndicate_links.merchant_key }}' });
-</script>
-```
+- Tracking link code returned by `POST /affiliate/links`
+- Code stored when the buyer entered through a Syndicate Links click URL
+- Code supplied by an approved agent publisher flow
 
-Include it in `layout/theme.liquid` before `</head>`:
+Persist the tracking code with the cart, checkout session, customer session, or order metadata so the backend can access it after payment completes.
 
-```liquid
-{% render 'sl-tracking' %}
-```
-
-Add conversion fire to `sections/main-order.liquid` or the order status page:
-
-```html
-<script>
-  window.SL.conversion({
-    orderId: '{{ order.id }}',
-    amount: {{ order.total_price | money_without_currency }},
-    currency: '{{ shop.currency }}'
-  });
-</script>
-```
-
-### 3b. Generic checkout integration
-
-Add to `<head>` on every page:
-
-```html
-<script src="https://cdn.syndicatelinks.co/sl.js"></script>
-```
-
-Fire the conversion on the order confirmation / thank-you page:
-
-```html
-<script>
-  window.SL.conversion({
-    orderId: 'YOUR-ORDER-ID',
-    amount: 99.00,
-    currency: 'USD'
-  });
-</script>
-```
-
-### 3c. SaaS (React/Next) integration
-
-Install the SDK:
+## 3. Fire the conversion
 
 ```bash
-npm install @syndicatelinks/sdk
-```
-
-Wrap your app root with the provider:
-
-```jsx
-import { SLProvider } from '@syndicatelinks/sdk';
-
-export default function App({ children }) {
-  return (
-    <SLProvider merchantKey={process.env.NEXT_PUBLIC_SL_MERCHANT_KEY}>
-      {children}
-    </SLProvider>
-  );
-}
-```
-
-Fire conversion on success:
-
-```jsx
-import { useConversion } from '@syndicatelinks/sdk';
-
-function CheckoutSuccess({ orderId, total }) {
-  useConversion({
-    orderId,
-    amount: total,
-    currency: 'USD'
-  });
-  return <div>Thank you for your order!</div>;
-}
-```
-
-### 3d. MCP / Agent surface integration
-
-No JavaScript required. POST directly to the conversion API:
-
-```bash
-curl -X POST https://api.syndicatelinks.co/v1/conversions \
-  -H "Authorization: Bearer $SL_MERCHANT_API_KEY" \
+curl -sS -X POST https://api.syndicatelinks.co/merchant/conversions \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "orderId": "ord_12345",
-    "amount": 99.00,
-    "currency": "USD",
-    "publisherCode": "pub_abc"
-  }'
+    "trackingCode": "trk_abc123",
+    "orderId": "order_123",
+    "saleAmount": 99.99,
+    "currency": "USD"
+  }' | python3 -m json.tool
 ```
 
-The `publisherCode` is extracted from the `syndicate_aff` cookie or `?ref=` query parameter that brought the visitor.
+Optional fields supported by the implementation include `clickId` and `items` when your system has them. Keep `orderId` stable and unique.
 
-### 4. Verify the install
+A successful response is `201 Created` with a conversion event, commission information, attribution metadata, and tracking fee details.
+
+## 4. Verify recent conversions
 
 ```bash
-# Run the verification helper
-curl -s "https://api.syndicatelinks.co/v1/merchant/verify-install?domain=yourdomain.com" \
-  -H "Authorization: Bearer $SL_MERCHANT_API_KEY"
-
-# Or check recent conversions
-curl -s "https://api.syndicatelinks.co/v1/merchant/conversions?limit=5" \
-  -H "Authorization: Bearer $SL_MERCHANT_API_KEY"
+curl -sS "https://api.syndicatelinks.co/merchant/conversions?limit=5" \
+  -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
 ```
 
-A successful install shows `{"status": "ok", "snippet": "found"}` and at least one test conversion after firing.
+Look for:
 
-## Common Pitfalls
+- The expected `orderId`
+- `saleAmount` matching the order total
+- `status` of `pending` or `confirmed`
+- `affiliateId` populated
+- `attributionMethod` set, usually `tracking_code` unless a click match upgraded it
 
-1. **Cookie read must be server-side.** The `syndicate_aff=` cookie must be read server-side for conversion attribution. Client-side-only reads miss server-rendered checkout flows.
+## Platform notes
 
-2. **Use stable order IDs.** `orderId` must be your system's stable unique ID. Do NOT use session IDs or cart IDs — they change and cause dedup collisions.
+### Shopify
 
-3. **HTTPS required.** The tracking script will not fire over HTTP. Your checkout and confirmation pages must be served over HTTPS.
+Do not paste merchant API keys into theme Liquid. Use an authenticated backend app, order webhook, or server function. Store the tracking code in order metadata if you capture it before checkout.
 
-4. **Snippet placement matters.** The tracking script must load before the conversion fire. If your confirmation page renders before the script initializes, wrap the fire call in `window.SL.on('ready', ...)`.
+### Generic checkout
 
-5. **Don't hardcode merchant keys.** Use environment variables or metafield references. Never commit keys to source control.
+Call the conversion endpoint from the payment success webhook or server success route. Do not call it from a browser thank-you page.
+
+### SaaS apps
+
+Call the conversion endpoint from your backend payment handler, for example a Stripe, Paddle, Chargebee, or Lemon Squeezy webhook worker.
+
+### Agent surfaces
+
+If an AI agent can choose or recommend a merchant link, have it pass the selected tracking code to the merchant server. The merchant server still performs the authenticated conversion fire.
+
+## Common pitfalls
+
+1. **Wrong endpoint.** Use `https://api.syndicatelinks.co/merchant/conversions` with no version prefix.
+2. **Wrong amount field.** The API expects `saleAmount`, not `amount`.
+3. **Wrong attribution field.** The API expects `trackingCode`, not `publisherCode`.
+4. **Client-side secrets.** Merchant API keys must stay server-side.
+5. **Duplicate order IDs.** Reusing `orderId` can cause reporting and reconciliation drift.
 
 ## Links
 
-- Docs: https://docs.syndicatelinks.co/tracking
-- API reference: https://docs.syndicatelinks.co/api/conversions
-- llms.txt: https://syndicatelinks.co/llms.txt
-- agent.json: https://syndicatelinks.co/.well-known/agent.json
+- API reference: https://syndicatelinks.co/docs/api-reference
+- Getting started: https://syndicatelinks.co/docs/getting-started
+- Agent readiness: https://syndicatelinks.co/llms.txt
+- Agent manifest: https://syndicatelinks.co/.well-known/agent.json

@@ -1,10 +1,10 @@
 ---
 name: syndicate-test-conversion
-description: Fire a test conversion against the Syndicate Links sandbox, verify attribution lands correctly, and confirm publisher earnings. Zero side effects — test conversions do not count toward real payouts. Triggers on tracking verification, attribution smoke testing, or affiliate debug.
+description: Generate a Syndicate Links merchant test link and fire a synthetic test conversion using the shipped merchant test-link API. Avoids draft-only sandbox endpoints and avoids touching real affiliate payouts.
 license: MIT
 metadata:
   author: syndicatelinks
-  version: '1.0.0'
+  version: '1.0.1'
   tags: [affiliate, attribution, testing, conversion, syndicate-links, debugging, sandbox]
   triggers:
     - "fire a test Syndicate Links conversion"
@@ -16,188 +16,150 @@ metadata:
     - "test conversion tracking"
 ---
 
-# Syndicate Links — Test Conversion & Verify Attribution
+# Syndicate Links Test Conversion
 
-Fire a test conversion against the Syndicate Links API, verify attribution lands on the correct publisher, and confirm the earnings pipeline works end-to-end. Test conversions are sandboxed: they do not affect real payouts and auto-expire after 24 hours.
+Use this skill to verify merchant attribution without creating a real payable affiliate event.
 
-## When to Use
+The shipped test rail is:
 
-- After first installing the tracking snippet (verify the full pipeline)
-- After onboarding a new publisher (confirm they get credited)
-- When debugging missing or misattributed conversions
-- Before going live with a new merchant program
-- Periodic health checks on existing integrations
+```http
+POST https://api.syndicatelinks.co/merchant/test-links
+POST https://api.syndicatelinks.co/merchant/test-links/:code/fire-conversion
+```
+
+Do not use the production conversion endpoint for smoke tests, do not add `isTest` to production conversion payloads, and do not point at a separate sandbox URL.
 
 ## Prerequisites
 
-- `SL_MERCHANT_API_KEY` environment variable set (from merchant dashboard **Settings -> API Keys**)
-- A valid `publisher_code` for the publisher being tested (from affiliate dashboard **Settings -> Profile**)
-- The merchant program must be live (not in draft)
+- `TOKEN` set to a Syndicate Links merchant key
+- A product ID owned by the merchant
+- Optional: a program ID when the product belongs to a specific program
 
-## Step-by-Step
+The test link flow creates or reuses an internal test affiliate and marks generated test events so they stay out of real publisher metrics and payouts.
 
-### 1. Confirm credentials
+## 1. Confirm the merchant key is present
 
 ```bash
-# Verify merchant key is set
-echo "Merchant key: ${SL_MERCHANT_API_KEY:0:12}..."
-
-# If not set, export it
-export SL_MERCHANT_API_KEY="slk_merch_..."
+test -n "${TOKEN:-}" || { echo "Set TOKEN to your Syndicate Links merchant key first"; exit 1; }
 ```
 
-### 2. Fire the test conversion
+## 2. Generate a merchant test link
 
 ```bash
-curl -X POST https://api.syndicatelinks.co/v1/conversions \
-  -H "Authorization: Bearer $SL_MERCHANT_API_KEY" \
+curl -sS -X POST https://api.syndicatelinks.co/merchant/test-links \
+  -H "Authorization: Bearer ${MERCHANT_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
-    "orderId": "test-001",
-    "amount": 99.00,
-    "currency": "USD",
-    "isTest": true,
-    "publisherCode": "<publisher_code>"
-  }'
+    "productId": "product_uuid",
+    "programId": "program_uuid"
+  }' | python3 -m json.tool
 ```
 
-Replace `<publisher_code>` with the actual publisher code (e.g. `pub_abc123`).
+If the product is products-first and has no program, omit `programId`. The API can mint the internal house program needed for the test-link flow.
 
-### 3. Verify the conversion recorded
-
-```bash
-curl -s "https://api.syndicatelinks.co/v1/merchant/conversions?isTest=true&limit=1" \
-  -H "Authorization: Bearer $SL_MERCHANT_API_KEY" | python3 -m json.tool
-```
-
-Expected response:
+Expected response shape:
 
 ```json
 {
-  "conversions": [
-    {
-      "id": "conv_...",
-      "orderId": "test-001",
-      "amount": 99.00,
-      "currency": "USD",
-      "status": "pending",
-      "isTest": true,
-      "publisherCode": "pub_abc123",
-      "attributedAt": "2026-06-13T23:15:00Z"
-    }
-  ]
+  "trackingLink": {
+    "id": "...",
+    "code": "abc123xy",
+    "clickUrl": "https://api.syndicatelinks.co/click/abc123xy",
+    "destinationUrl": "https://merchant.example/product",
+    "productId": "...",
+    "programId": "...",
+    "affiliateId": "..."
+  },
+  "affiliate": {
+    "id": "...",
+    "name": "Merchant Name Internal Test",
+    "isInternalTest": true
+  }
 }
 ```
 
-### 4. Verify attribution matches
+Copy `trackingLink.code` for the next step.
 
-Confirm the `publisherCode` in the response matches the publisher you intended to credit. If it is null or a different code:
-
-- Check that the `syndicate_aff` cookie was set during the visit
-- Check that the `?ref=` parameter was present in the original URL
-- For direct-post agent conversions, confirm the merchant has enabled Agent Attribution
-
-### 5. Check the publisher side
-
-Using the publisher's API key:
+## 3. Fire the synthetic test conversion
 
 ```bash
-export SL_PUBLISHER_KEY="slk_pub_..."
-
-curl -s "https://api.syndicatelinks.co/v1/publisher/conversions?isTest=true" \
-  -H "Authorization: Bearer $SL_PUBLISHER_KEY" | python3 -m json.tool
-```
-
-The test conversion should appear in the publisher's feed with `isTest: true`.
-
-### 6. Clean up
-
-Test conversions auto-expire after 24 hours. No manual deletion required. There is no separate sandbox URL: the same endpoint handles both test and live traffic, distinguished by the `isTest` flag.
-
-## Expected Output Summary
-
-A successful test produces:
-
-| Check | Expected |
-|-------|----------|
-| POST response | `201 Created` with conversion object |
-| `isTest` | `true` |
-| `status` | `pending` |
-| `publisherCode` | Matches the target publisher |
-| `attributedAt` | Recent ISO-8601 timestamp |
-| Publisher-side query | Conversion visible with `isTest: true` |
-
-## Common Pitfalls
-
-1. **Forgetting `isTest: true`.** Without it, the conversion counts as real. It will appear in publisher earnings and may trigger payout logic. Always include `"isTest": true` during development.
-
-2. **Reusing `orderId` across test and live.** `orderId` must be globally unique per conversion. If you use `"test-001"` in a test and then a real order generates the same ID, you get a dedup collision. Use a prefix like `test-` for all test orders.
-
-3. **No separate sandbox URL.** Sandbox and production share `https://api.syndicatelinks.co/v1/conversions`. The `isTest: true` flag is the only separator. There is no `api.sandbox.syndicatelinks.co`.
-
-4. **Merchant program must be live.** Test conversions fire against live programs. If the program is in draft, the API returns `404 Program not found`.
-
-5. **Test conversions don't generate commission calculations.** They verify the pipeline works but do not accumulate toward payout thresholds or trigger commission computation. This is by design.
-
-6. **Currency must match program configuration.** If the merchant program is configured for EUR and you send USD, the conversion is rejected with `422 Currency mismatch`.
-
-## Quick Smoke Test Script
-
-Copy-paste ready test script:
-
-```bash
-#!/bin/bash
-set -euo pipefail
-
-MERCHANT_KEY="${SL_MERCHANT_API_KEY:?Set SL_MERCHANT_API_KEY}"
-PUB_CODE="${1:?Usage: $0 <publisher_code>}"
+TRACKING_CODE="abc123xy"
 ORDER_ID="test-$(date +%s)"
 
-echo "Firing test conversion: orderId=$ORDER_ID pub=$PUB_CODE"
-
-RESPONSE=$(curl -s -w "\n%{http_code}" \
-  -X POST https://api.syndicatelinks.co/v1/conversions \
-  -H "Authorization: Bearer $MERCHANT_KEY" \
+curl -sS -X POST "https://api.syndicatelinks.co/merchant/test-links/$TRACKING_CODE/fire-conversion" \
+  -H "Authorization: Bearer ${MERCHANT_TOKEN}" \
   -H "Content-Type: application/json" \
-  -d "{\"orderId\":\"$ORDER_ID\",\"amount\":99.00,\"currency\":\"USD\",\"isTest\":true,\"publisherCode\":\"$PUB_CODE\"}")
-
-HTTP_CODE=$(echo "$RESPONSE" | tail -1)
-BODY=$(echo "$RESPONSE" | head -n -1)
-
-echo "HTTP $HTTP_CODE"
-echo "$BODY" | python3 -m json.tool
-
-if [ "$HTTP_CODE" = "201" ]; then
-  echo "PASS: Test conversion fired successfully"
-else
-  echo "FAIL: Expected 201, got $HTTP_CODE"
-  exit 1
-fi
-
-# Verify
-sleep 2
-VERIFY=$(curl -s "https://api.syndicatelinks.co/v1/merchant/conversions?isTest=true&limit=1" \
-  -H "Authorization: Bearer $MERCHANT_KEY")
-
-ATTRIBUTED=$(echo "$VERIFY" | python3 -c "
-import sys, json
-data = json.load(sys.stdin)
-conv = data.get('conversions', [{}])[0]
-print('OK' if conv.get('publisherCode') == '$PUB_CODE' else 'MISMATCH')
-")
-
-if [ "$ATTRIBUTED" = "OK" ]; then
-  echo "PASS: Attribution verified for publisher $PUB_CODE"
-else
-  echo "FAIL: Attribution mismatch — got $ATTRIBUTED"
-  exit 1
-fi
-
-echo "All checks passed."
+  -d "{\"saleAmount\": 99.99, \"orderId\": \"$ORDER_ID\"}" | python3 -m json.tool
 ```
+
+Expected response contains `event` with:
+
+- `type: "conversion"`
+- `orderId` matching the test order
+- `saleAmount`
+- `commissionAmount`
+- `commissionStatus: "approved"`
+
+## 4. Verify the real conversion rail separately
+
+For production conversion reporting, use the real merchant endpoint with a real tracking link:
+
+```bash
+curl -sS -X POST https://api.syndicatelinks.co/merchant/conversions \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "trackingCode": "real_tracking_code",
+    "orderId": "real_order_id",
+    "saleAmount": 99.99,
+    "currency": "USD"
+  }' | python3 -m json.tool
+```
+
+Use this only when you intentionally want to record a real conversion. The test-link endpoint is safer for smoke tests.
+
+## Quick smoke test script
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+PRODUCT_ID="${1:?Usage: $0 <product_uuid> [program_uuid]}"
+PROGRAM_ID="${2:-}"
+export PRODUCT_ID PROGRAM_ID
+BODY=$(python3 - <<'PY'
+import json, os
+body = {"productId": os.environ["PRODUCT_ID"]}
+program_id = os.environ.get("PROGRAM_ID")
+if program_id:
+    body["programId"] = program_id
+print(json.dumps(body))
+PY
+)
+
+LINK_RESPONSE=$(curl -sS -X POST https://api.syndicatelinks.co/merchant/test-links \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d "$BODY")
+
+CODE=$(printf '%s' "$LINK_RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin)["trackingLink"]["code"])')
+ORDER_ID="test-$(date +%s)"
+
+curl -sS -X POST "https://api.syndicatelinks.co/merchant/test-links/$CODE/fire-conversion" \
+  -H "Authorization: Bearer ${TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d "{\"saleAmount\":99.99,\"orderId\":\"$ORDER_ID\"}" | python3 -m json.tool
+```
+
+## Common pitfalls
+
+1. **Using real conversion fire for smoke tests.** Use `/merchant/test-links/:code/fire-conversion` unless you intentionally want a real conversion.
+2. **Missing product ID.** `POST /merchant/test-links` requires a merchant-owned product ID.
+3. **Wrong tracking code.** The fire endpoint requires a test tracking link code, not a real affiliate link code.
+4. **Expecting test rows in normal reports.** Internal test events are filtered from real metrics by design.
+5. **Wrong endpoint prefix.** Use the exact merchant test-link paths shown above with no version prefix.
 
 ## Links
 
-- Conversion API reference: https://docs.syndicatelinks.co/api/conversions
-- Sandbox guide: https://docs.syndicatelinks.co/testing
-- Publisher docs: https://docs.syndicatelinks.co/publishers
+- API reference: https://syndicatelinks.co/docs/api-reference
+- Getting started: https://syndicatelinks.co/docs/getting-started
