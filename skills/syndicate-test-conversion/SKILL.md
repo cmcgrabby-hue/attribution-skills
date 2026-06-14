@@ -47,7 +47,7 @@ test -n "${TOKEN:-}" || { echo "Set TOKEN to your Syndicate Links merchant key f
 
 ```bash
 curl -sS -X POST https://api.syndicatelinks.co/merchant/test-links \
-  -H "Authorization: Bearer ${MERCHANT_TOKEN}" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "productId": "product_uuid",
@@ -87,7 +87,7 @@ TRACKING_CODE="abc123xy"
 ORDER_ID="test-$(date +%s)"
 
 curl -sS -X POST "https://api.syndicatelinks.co/merchant/test-links/$TRACKING_CODE/fire-conversion" \
-  -H "Authorization: Bearer ${MERCHANT_TOKEN}" \
+  -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d "{\"saleAmount\": 99.99, \"orderId\": \"$ORDER_ID\"}" | python3 -m json.tool
 ```
